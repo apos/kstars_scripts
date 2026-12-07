@@ -175,17 +175,34 @@ mess described above. `brew uninstall --cask kstars` removes it and its own `lau
 
 ## Updating to a newer KStars
 
+**Craft only knows what its two local Git repos know.** Both the Craft core (`~/CraftRoot/craft`) and the
+blueprints (`~/CraftRoot/etc/blueprints/locations/craft-blueprints-kde`) are plain checkouts that nothing updates
+for you. If they are stale, Craft reports no update for a KStars that exists upstream. Worse,
+`craft --check-for-updates kstars` is **unreliable even with fresh repos**: on 2026-12-07 it printed
+`No update available` while `craft --search kstars` showed `Latest version: 3.8.6` next to
+`Installed versions: 3.8.5`. Compare those two lines instead.
+
 ```bash
+# 1. refresh both repos (the blueprints carry the local libftdi patch -> stash/pop)
+cd ~/CraftRoot/etc/blueprints/locations/craft-blueprints-kde && git stash && git pull --ff-only && git stash pop
+cd ~/CraftRoot/craft && git pull --ff-only
+#    Do NOT use `craft craft` for this: it loads all blueprints first and fails with
+#    `KeyError: 'native'` as soon as the blueprints are newer than the core.
+
+# 2. compare versions
 source ~/CraftRoot/craft/craftenv.sh
-craft --check-for-updates kstars   # tells you if craft-blueprints-kde has a newer version
-craft kstars                       # rebuilds if so — same command as the initial build
+craft --search kstars | grep -E "Latest version|Installed versions"
+
+# 3. build, package, install
+craft kstars
 craft --package kstars             # fresh .dmg
 # then replace /Applications/kstars.app with the new DMG's copy, as in "Which copy" above
 ```
 
-Or run [`update_kstars.sh`](./update_kstars.sh) — same three commands plus the `/Applications` swap and
-LaunchServices cleanup, split out from `install.sh` for when Craft is already bootstrapped and you just
-want to update. (Re-running [`install.sh`](./install.sh) works too — it's idempotent and includes this.)
+Or run [`update_kstars.sh`](./update_kstars.sh) — it does all of the above (repo refresh, version comparison, build,
+package) plus the `/Applications` swap and LaunchServices cleanup, and exits early with "already current" when
+`Latest` equals `Installed` (set `FORCE=1` to rebuild anyway). It is split out from `install.sh` for when Craft is
+already bootstrapped. (Re-running [`install.sh`](./install.sh) works too — it's idempotent and includes this.)
 
 ## Status: works
 

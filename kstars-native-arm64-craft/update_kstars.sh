@@ -27,12 +27,52 @@ fi
 source "$CRAFT_PREFIX/craft/craftenv.sh"
 
 # ---------------------------------------------------------------------------
-# 1. Bauen: check for and pull in a newer KStars/INDI
+# 0. Craft-Kern und Blueprints aktualisieren (sonst "kein Update")
 # ---------------------------------------------------------------------------
-log "Checking for a newer KStars"
-craft --check-for-updates kstars || true
+# Craft vergleicht nur gegen den LOKALEN Stand seiner beiden Git-Repos. Sind sie
+# veraltet, kennt es neue KStars-Versionen schlicht nicht. `craft craft` ist hier
+# keine Lösung: es lädt zuerst alle Blueprints und scheitert, sobald diese neuer als
+# der Kern sind (KeyError: 'native'). Deshalb beide Repos direkt per git holen.
+# Die Blueprints tragen lokal einen Patch (libs/libftdi/libftdi.py) -> stash/pop.
+BP_DIR="$CRAFT_PREFIX/etc/blueprints/locations/craft-blueprints-kde"
+log "Updating craft-blueprints-kde and the Craft core (git pull --ff-only)"
+if [[ -d "$BP_DIR/.git" ]]; then
+	stashed=0
+	if [[ -n "$(git -C "$BP_DIR" status --porcelain)" ]]; then
+		git -C "$BP_DIR" stash >/dev/null && stashed=1
+	fi
+	git -C "$BP_DIR" pull --ff-only
+	if [[ "$stashed" == 1 ]]; then
+		git -C "$BP_DIR" stash pop || {
+			echo "error: local blueprint patch no longer applies cleanly; resolve in $BP_DIR (git stash list)" >&2
+			exit 1
+		}
+	fi
+fi
+git -C "$CRAFT_PREFIX/craft" pull --ff-only
 
-log "Building KStars (rebuilds INDI too if it changed)"
+# ---------------------------------------------------------------------------
+# 1. Bauen: nur wenn Craft eine neuere Version kennt (FORCE=1 baut immer neu)
+# ---------------------------------------------------------------------------
+# `craft --check-for-updates kstars` ist unzuverlässig (meldete "No update available",
+# obwohl 3.8.6 neben installiertem 3.8.5 existierte). Deshalb "Latest" gegen
+# "Installed" aus `craft --search` vergleichen.
+log "Checking for a newer KStars"
+search=$(craft --search kstars 2>&1)
+latest=$(sed -n 's/^ *Latest version: *//p' <<<"$search" | head -1)
+installed=$(sed -n 's/^ *Installed versions: *//p' <<<"$search" | head -1)
+echo "Craft: latest=${latest:-?}  installed=${installed:-?}"
+if [[ -z "$latest" ]]; then
+	echo "error: could not read the latest KStars version from 'craft --search kstars':" >&2
+	echo "$search" | tail -5 >&2
+	exit 1
+fi
+if [[ "$installed" == *"$latest"* && "${FORCE:-0}" != 1 ]]; then
+	echo "KStars $latest is already installed and current. Nothing to do (FORCE=1 rebuilds anyway)."
+	exit 0
+fi
+
+log "Building KStars $latest (rebuilds INDI too if it changed)"
 craft kstars
 
 # ---------------------------------------------------------------------------
