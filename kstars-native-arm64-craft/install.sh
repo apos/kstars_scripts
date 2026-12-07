@@ -50,7 +50,10 @@ else
 fi
 
 # shellcheck disable=SC1091
+# craftenv.sh tests the optional variable $CRAFT_PYTHON_BIN unguarded, which aborts under `set -u`.
+set +u
 source "$CRAFT_PREFIX/craft/craftenv.sh"
+set -u
 
 ABI=$(craft --version 2>&1 | grep -o "macos-clang-[a-z0-9_]*" | head -1)
 echo "Craft ABI: ${ABI:-unknown}"

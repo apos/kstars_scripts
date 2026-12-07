@@ -24,7 +24,10 @@ if [[ ! -f "$CRAFT_PREFIX/craft/craftenv.sh" ]]; then
 fi
 
 # shellcheck disable=SC1091
+# craftenv.sh tests the optional variable $CRAFT_PYTHON_BIN unguarded, which aborts under `set -u`.
+set +u
 source "$CRAFT_PREFIX/craft/craftenv.sh"
+set -u
 
 # ---------------------------------------------------------------------------
 # 0. Craft-Kern und Blueprints aktualisieren (sonst "kein Update")
@@ -67,8 +70,13 @@ if [[ -z "$latest" ]]; then
 	echo "$search" | tail -5 >&2
 	exit 1
 fi
-if [[ "$installed" == *"$latest"* && "${FORCE:-0}" != 1 ]]; then
-	echo "KStars $latest is already installed and current. Nothing to do (FORCE=1 rebuilds anyway)."
+# Craft's database only says what Craft built. What counts is the app you run: if an
+# earlier run built 3.8.6 but packaging or the swap failed, /Applications still has the
+# old version and a re-run must not report "current".
+app_version=$(defaults read /Applications/kstars.app/Contents/Info.plist CFBundleShortVersionString 2>/dev/null || echo "none")
+echo "Installed app: /Applications/kstars.app = $app_version"
+if [[ "$installed" == *"$latest"* && "$app_version" == "$latest" && "${FORCE:-0}" != 1 ]]; then
+	echo "KStars $latest is built and installed. Nothing to do (FORCE=1 rebuilds anyway)."
 	exit 0
 fi
 
@@ -79,14 +87,34 @@ craft kstars
 # 2. DMG: package a fresh self-contained .dmg
 # ---------------------------------------------------------------------------
 log "Packaging a self-contained .dmg"
-craft --package kstars
-
-DMG=$(find "$CRAFT_PREFIX/tmp" -maxdepth 1 -iname "kstars-*.dmg" -newer "$CRAFT_PREFIX/craft/craftenv.sh" 2>/dev/null | head -1)
-if [[ -z "$DMG" ]]; then
-	DMG=$(find "$CRAFT_PREFIX/tmp" -maxdepth 1 -iname "kstars-*.dmg" 2>/dev/null | sort | tail -1)
+# `craft --package` bundles the image directories of ALL dependencies. If
+# $CRAFT_PREFIX/build was cleaned out to save disk space ("image directory … does not
+# exist"), re-fetch the whole dependency tree once (`craft -i kstars`, several GB,
+# ~25 min) and retry. Cleaning `build` is fine for building, but costs this on packaging.
+if ! craft --package kstars; then
+	echo "Packaging failed, most likely because dependency image dirs are missing." >&2
+	echo "Restoring them from the KDE binary cache (fetch only; NOT 'craft -i kstars', that recompiles KStars)." >&2
+	# Fetch-binary every runtime dependency except the locally built ones (INDI, KStars),
+	# which still have their image dirs from the build above.
+	craft --resolve-deps Runtime -p kstars 2>&1 | sed -nE 's/^pretending ([^:]+):.*/\1/p' | while IFS= read -r pkg; do
+		case "$pkg" in libs/indilib/*|kde/applications/kstars) continue ;; esac
+		craft --fetch-binary "$pkg" >/dev/null 2>&1 || echo "  no binary package for $pkg (needs a local build)" >&2
+	done
+	if ! craft --package kstars; then
+		echo "error: still cannot package. Packages without a cached binary must be rebuilt locally, one by one:" >&2
+		echo "  craft --fetch --unpack --compile --install <category/package>   (no qmerge needed)" >&2
+		echo "then re-run this script. See README, 'Updating to a newer KStars'." >&2
+		exit 1
+	fi
 fi
+
+# Pick the DMG of the version we just built (its file name carries it, e.g.
+# kstars-stable-3.8.6-<hash>-3.8.6-macos-clang-arm64.dmg), newest first. Older DMGs stay in
+# tmp/ and must never win: an earlier `find … -newer … | head -1` installed the old 3.8.5 DMG
+# over itself and still printed "Updated".
+DMG=$(ls -t "$CRAFT_PREFIX"/tmp/kstars-*-"${latest}"-macos-*.dmg 2>/dev/null | head -1 || true)
 if [[ -z "$DMG" ]]; then
-	echo "error: craft --package succeeded but no .dmg found under $CRAFT_PREFIX/tmp" >&2
+	echo "error: craft --package succeeded but no kstars-*-${latest}-macos-*.dmg found under $CRAFT_PREFIX/tmp" >&2
 	exit 1
 fi
 echo "DMG: $DMG"
@@ -101,6 +129,14 @@ rm -rf /Applications/kstars.app
 cp -R "$MOUNT_DIR/kstars.app" /Applications/kstars.app
 xattr -cr /Applications/kstars.app
 hdiutil detach "$MOUNT_DIR" >/dev/null
+rmdir "$MOUNT_DIR" 2>/dev/null || true
+
+# Do not claim success unless the app you now run really is the version we built.
+new_version=$(defaults read /Applications/kstars.app/Contents/Info.plist CFBundleShortVersionString 2>/dev/null || echo "none")
+if [[ "$new_version" != "$latest" ]]; then
+	echo "error: /Applications/kstars.app is $new_version after the swap, expected $latest" >&2
+	exit 1
+fi
 
 # Recycle KStars' private D-Bus launchd job (see README's "Known gotcha"). The
 # job caches the *code requirement* of the binary it was registered against, so
