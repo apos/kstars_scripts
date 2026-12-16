@@ -173,3 +173,27 @@ fi
 log "Done"
 mdls -name kMDItemVersion /Applications/kstars.app 2>/dev/null || true
 echo "Updated: /Applications/kstars.app"
+
+# ---------------------------------------------------------------------------
+# 4. Aufräumen: Zwischenstände und Downloads löschen (KEEP_BUILD=1 behält sie)
+# ---------------------------------------------------------------------------
+# Weg kann alles, was der nächste Lauf neu erzeugt oder lädt: build/**/work,
+# build/**/archive* und download/. Die image-*-Verzeichnisse MÜSSEN bleiben,
+# `craft --package` braucht die aller Laufzeit-Abhängigkeiten (siehe Schritt 2).
+log "Cleaning up"
+if [[ "${KEEP_BUILD:-0}" == 1 ]]; then
+	echo "KEEP_BUILD=1: nothing removed. $CRAFT_PREFIX uses $(du -sh "$CRAFT_PREFIX" | cut -f1)."
+else
+	before=$(du -sk "$CRAFT_PREFIX" | cut -f1)
+	if [[ -d "$CRAFT_PREFIX/build" ]]; then
+		find "${CRAFT_PREFIX:?}/build" -mindepth 3 -maxdepth 4 -type d \( -name work -o -name 'archive*' -o -name 'image-*' \) -prune -print0 |
+			while IFS= read -r -d '' dir; do
+				case "${dir##*/}" in work | archive*) rm -rf "${dir:?}" ;; esac
+			done
+	fi
+	rm -rf "${CRAFT_PREFIX:?}/download"
+	mkdir "$CRAFT_PREFIX/download"
+	after=$(du -sk "$CRAFT_PREFIX" | cut -f1)
+	echo "Removed $(((before - after) / 1024)) MB (build work/archive dirs, downloads). $CRAFT_PREFIX now uses $((after / 1024)) MB."
+	echo "Kept: image-* dirs (needed for packaging). The next build takes longer because it starts from scratch."
+fi
